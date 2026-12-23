@@ -5,6 +5,14 @@ Crewforth was named Claude Starter Kit until 3.0.0.
 Notable changes to this project are recorded here. Format follows [Keep a Changelog](https://keepachangelog.com/en/),
 versioning follows [SemVer](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **Studio's Node install works at full speed on a Git for Windows without `unzip`.** Git for Windows 2.56.1.2 shipped
+  without it, so unpacking fell to PowerShell. The `tar.exe` that Windows ships is now tried first, and an unpack it
+  leaves half done is removed, never taken for a Node.
+
 ## [3.6.0] — 2026-11-25
 
 ### Security
