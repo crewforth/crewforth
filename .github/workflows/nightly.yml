@@ -1,0 +1,41 @@
+name: nightly
+
+# The whole ci matrix on next, on the nights next changed, and every Monday whether it changed or not. Running it every
+# night on an unchanged next only drew GitHub's own faults: from 2026-12-10 to 2026-12-28, 6 of 19 nights had a macOS
+# job cancelled after 15 minutes because GitHub had no machine to give it.
+# GitHub runs a schedule from the DEFAULT branch's copy of this file, so a change here starts once it reaches main;
+# the checkouts, here and in ci.yml, then take next.
+on:
+  schedule:
+    - cron: '17 2 * * 1'
+    - cron: '17 2 * * 0,2-6'
+
+permissions:
+  contents: read
+
+jobs:
+  due:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      due: ${{ steps.due.outputs.due }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          ref: next
+      - name: Has next changed, or is it the weekly run?
+        id: due
+        env:
+          CRON: ${{ github.event.schedule }}
+        run: |
+          tip="$(git log -1 --format=%ct)"
+          due="$(bash packaging/nightly-due.sh "$CRON" "$tip" "$(date +%s)")"
+          echo "cron: $CRON · next: $(git log -1 --format='%h %cI') · due: $due"
+          echo "due=$due" >> "$GITHUB_OUTPUT"
+
+  # `!= 'no'`: an answer that is missing runs the matrix, as an unreadable one does.
+  ci:
+    needs: due
+    if: needs.due.outputs.due != 'no'
+    uses: ./.github/workflows/ci.yml
