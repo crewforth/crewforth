@@ -6,10 +6,9 @@ on:
   # `labeled` so that adding the full-ci label runs the whole matrix on a pull request without a new commit.
   pull_request:
     types: [opened, synchronize, reopened, labeled]
-  # Every night, the whole matrix on next. GitHub runs a schedule from the DEFAULT branch's copy of this file, so
-  # this starts once this file reaches main; the checkouts below then take next.
-  schedule:
-    - cron: '17 2 * * *'
+  # nightly.yml calls this workflow on its schedule. A called workflow sees its caller's event, so
+  # `github.event_name` reads `schedule` below and the checkouts take next.
+  workflow_call:
 
 # Every gate below is defined ONCE, in packaging/verify.sh, and invoked here by name. The commands used to
 # live in this file and nowhere else, which meant a developer's "green" was a strictly smaller claim than
@@ -81,7 +80,7 @@ jobs:
           echo "site=$site" >> "$GITHUB_OUTPUT"
       # macOS and Windows on a pull request only when asked: they took 40-48 minutes of a 50-minute wait (measured on
       # next @ b7ca06c) and a pull request is merged on the Linux verdict. They run on every push to main and next and
-      # every night, so what a pull request did not run is run after it lands. The full-ci label asks for them early.
+      # in nightly.yml, so what a pull request did not run is run after it lands. The full-ci label asks for them early.
       - name: Cross-platform on this run?
         id: cross
         env:

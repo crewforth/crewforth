@@ -211,6 +211,17 @@ newest_lts() {
   printf '%s\n' "$tab" | awk -F'\t' 'NR>1 && $10!="-" && $10!="" { print $1; exit }'
 }
 
+# Windows ships its own tar.exe, a bsdtar, and bsdtar reads zip. Git for Windows 2.56.1.2 dropped
+# unzip, and on Git Bash the name `tar` is GNU tar, which does not read zip — so it is asked for by
+# its full path. Prints that path, or fails where there is none.
+system_tar() {
+  sysroot="${SYSTEMROOT:-${WINDIR:-}}"
+  [ -n "$sysroot" ] && command -v cygpath >/dev/null 2>&1 || return 1
+  sysroot="$(cygpath -u "$sysroot" 2>/dev/null)" || return 1
+  [ -f "$sysroot/System32/tar.exe" ] || return 1
+  printf '%s\n' "$sysroot/System32/tar.exe"
+}
+
 # Exit codes are not the answer here, so every branch is judged by what landed on disk.
 # Measured on Windows 11: Info-ZIP's unzip returns 1 for "extracted, with warnings" — files
 # present, status 1 — so `unzip || fallback` runs the fallback after a success and
@@ -227,6 +238,16 @@ extract() { # extract <archive> <into> <expected-dir-name>
         [ -d "$2/$3" ] && return 0
       fi
 
+      # Status AND directory here, unlike above: an unpack cut short leaves the top directory
+      # behind, and a half-written Node must not count as one. What it left is removed, so the
+      # next unpacker starts clean.
+      if wtar="$(system_tar)"; then
+        if "$wtar" -xf "$(cygpath -wa "$1")" -C "$(cygpath -wa "$2")" >/dev/null 2>&1 && [ -d "$2/$3" ]; then
+          return 0
+        fi
+        rm -rf "${2:?}/${3:?}"
+      fi
+
       if command -v powershell >/dev/null 2>&1; then
         # Expand-Archive is a Windows program and reads Windows paths. Handed a POSIX one it
         # exits 1 having written nothing — measured, not assumed — so convert first.
@@ -241,10 +262,10 @@ extract() { # extract <archive> <into> <expected-dir-name>
           pb="$(cygpath -wa "$2" 2>/dev/null || printf '%s' "$2")"
         fi
         # Said BEFORE, not after. Measured on Windows 11: Expand-Archive takes 26 s on Node's
-        # zip where unzip takes 3 s — and this branch only runs on machines with no unzip, so
-        # the person who waits is the one with no alternative. A minute of silence reads as a
+        # zip where unzip takes 3 s — and this branch only runs where neither unzip nor Windows' own
+        # tar did it, so the person who waits is the one with no alternative. A minute of silence reads as a
         # hang, and by the time an explanation arrives they have already decided that.
-        printf 'unpacking with PowerShell (no unzip on this machine) — this can take up to a minute\n' >&2
+        printf 'unpacking with PowerShell (nothing faster here could unpack it) — this can take up to a minute\n' >&2
         powershell -NoProfile -Command "Expand-Archive -LiteralPath '$pa' -DestinationPath '$pb' -Force" >/dev/null 2>&1
         [ -d "$2/$3" ] && return 0
       fi
@@ -282,7 +303,8 @@ plan() {
   # Asked here, before anything is fetched. Learning that the runtime cannot fit after a 37 MB
   # download and a 17-second failure is the wrong order, and the failure names the archive when
   # the archive is fine. Only when unzip is absent: unzip is not bound by the cap, so where it
-  # exists the chain stops there and this does not apply.
+  # exists the chain stops there and this does not apply. Windows' tar.exe does not lift the check:
+  # when it fails, the unpack still ends at Expand-Archive.
   TOO_LONG=""; TOO_LONG_PATH=""
   if [ "$PLAT" = win ] && ! command -v unzip >/dev/null 2>&1; then
     # What to measure, and against what, have to be the same thing — this is where the two
@@ -382,8 +404,8 @@ case "$MODE" in
       printf '\n  %s\n' "WILL NOT WORK HERE. The archive is expanded here first:"
       printf '    %s\n' "$TOO_LONG_PATH"
       printf '  %s\n' "which is $TOO_LONG characters. Windows caps a full file path at $WIN_MAX_PATH, Node's deepest"
-      printf '  %s\n' "entry inside the zip is $NODE_DEEPEST_ENTRY, and this machine has no unzip — only PowerShell's"
-      printf '  %s\n' "Expand-Archive, which enforces the cap. Point CREW_STUDIO_RUNTIME somewhere shorter, or"
+      printf '  %s\n' "entry inside the zip is $NODE_DEEPEST_ENTRY, and this machine has no unzip. The last resort is"
+      printf '  %s\n' "PowerShell's Expand-Archive, which enforces the cap. Point CREW_STUDIO_RUNTIME somewhere shorter, or"
       printf '  %s\n' "install unzip, which is not bound by it."
     fi
     printf '\nNothing outside that directory is touched: no admin rights, no package manager,\n'
@@ -405,7 +427,7 @@ case "$MODE" in
       die "ensure-node.sh: the archive would be expanded into
   $TOO_LONG_PATH
 which is $TOO_LONG characters. Windows caps a full file path at $WIN_MAX_PATH, Node's deepest entry inside the zip
-is $NODE_DEEPEST_ENTRY, and this machine has no unzip — only PowerShell's Expand-Archive, which enforces that cap.
+is $NODE_DEEPEST_ENTRY, and this machine has no unzip. The last resort is PowerShell's Expand-Archive, which enforces that cap.
 Nothing was downloaded. Point CREW_STUDIO_RUNTIME somewhere shorter, or install unzip."
 
     sha256_calibrate ||
@@ -447,7 +469,7 @@ Nothing installed."
 
     src="node-$VERSION-$PLAT-$ARCH"
     extract "$tmp/$ARTIFACT" "$tmp" "$src" ||
-      die "ensure-node.sh: unpacking $ARTIFACT did not produce $src (tried tar, unzip and powershell).
+      die "ensure-node.sh: unpacking $ARTIFACT did not produce $src (tried tar, unzip, Windows' tar.exe and powershell).
 The archive matched its published checksum a moment ago, so this is the unpacker on this machine, not the download.
 Nothing installed."
     src="$tmp/$src"

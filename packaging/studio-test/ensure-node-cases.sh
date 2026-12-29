@@ -267,16 +267,6 @@ main --install --yes")"
   else
     bad 'a Windows zip is unpacked and the node.exe inside it runs' "rc=$rc out='$out'"
   fi
-  # Only answerable where unzip is the unpacker. Without it PowerShell runs and the warning is
-  # correct, so a failure here would be the suite calling right behaviour wrong.
-  if ! command -v unzip >/dev/null 2>&1; then
-    broke 'the slow-unpack warning stays quiet when the unpack was not slow' \
-      'no unzip here, so the fast path this case is about does not exist on this machine'
-  elif has "$out" 'take up to a minute'; then
-    bad 'the slow-unpack warning stays quiet when the unpack was not slow' "it warned anyway: '$out'"
-  else
-    ok 'the slow-unpack warning stays quiet when the unpack was not slow'
-  fi
 fi
 
 # Measured on Windows 11: Info-ZIP's unzip returns 1 for "extracted, with warnings" — the
@@ -313,6 +303,13 @@ main --install --yes")"
     ok 'an extractor that succeeds and still reports failure is believed by its result, not its status'
   else
     bad 'an extractor that succeeds and still reports failure is believed by its result, not its status' "rc=$rc out='$out'"
+  fi
+  # Asked of this run because its unzip is planted. The machine's own cannot be relied on: Git for
+  # Windows 2.56.1.2 shipped without one, and this case reported BROKEN every night from then on.
+  if [ "$rc" = 0 ] && ! has "$out" 'take up to a minute'; then
+    ok 'the slow-unpack warning stays quiet when the unpack was not slow'
+  else
+    bad 'the slow-unpack warning stays quiet when the unpack was not slow' "rc=$rc out='$out'"
   fi
 else
   broke 'the unzip warning-status case runs' 'no way to build a zip here, or nothing on this machine that can unpack one'
@@ -359,7 +356,10 @@ case "$dp" in /ABS/*) ;; *) exit 1 ;; esac
 EOF
   chmod +x "$PW/tar" "$PW/unzip" "$PW/cygpath" "$PW/powershell"
 
+  # system_tar is refused here: it answers with a full path, so no PATH can hide the real one, and
+  # on Windows it would unpack the zip before PowerShell was ever asked.
   f="$(case_file powershell-path "resolve() { return 1; }
+system_tar() { return 1; }
 plat_arch() { printf 'win x64\n'; }
 remote_size() { printf 'unknown\n'; }
 get() {
@@ -384,9 +384,98 @@ main --install --yes")"
   else
     bad 'the slow unpack announces itself before the wait, not after' "output was '$out'"
   fi
+
+  # Windows' own tar.exe, between unzip and PowerShell. The stub holds it to the same absolute path.
+  WT="$WORK/wtar"; mkdir -p "$WT"
+  cat > "$WT/good" <<'EOF'
+#!/bin/sh
+# tar -xf <zip> -C <dir>
+case "$2" in /ABS/*) ;; *) exit 1 ;; esac
+case "$4" in /ABS/*) ;; *) exit 1 ;; esac
+"$XZIP" "${2#/ABS}" "${4#/ABS}"
+EOF
+  # Cut short: the top directory is there, one stray file is in it, and the status says failure.
+  cat > "$WT/partial" <<'EOF'
+#!/bin/sh
+mkdir -p "${4#/ABS}/node-v98.2.0-win-x64" && : > "${4#/ABS}/node-v98.2.0-win-x64/half-written"
+exit 1
+EOF
+  chmod +x "$WT/good" "$WT/partial"
+  wtarcase() { # wtarcase <good|partial> -> sets rc, out, node_out
+    f="$(case_file "wtar-$1" "resolve() { return 1; }
+system_tar() { printf '%s\n' '$WT/$1'; }
+plat_arch() { printf 'win x64\n'; }
+remote_size() { printf 'unknown\n'; }
+get() {
+  case \"\$1\" in
+    *index.tab)      cat '$TAB' ;;
+    *SHASUMS256.txt) cp '$ZFIX/SHASUMS256.txt' \"\$2\" ;;
+    *)               cp '$ZFIX/$ZART' \"\$2\" ;;
+  esac
+}
+main --install --yes")"
+    out="$(PATH="$PW:$PATH" CREW_STUDIO_RUNTIME="$WORK/rt-wtar-$1" bash "$f" 2>&1)"; rc=$?
+    node_out="$(printf '%s\n' "$out" | tail -1)"
+  }
+  wtarcase good
+  if [ "$rc" = 0 ] && [ -f "$node_out" ] && [ "$("$node_out" -p x 2>/dev/null)" = 97 ] \
+     && ! has "$out" 'take up to a minute'; then
+    ok "with no unzip, Windows' own tar.exe unpacks it and PowerShell is not reached"
+  else
+    bad "with no unzip, Windows' own tar.exe unpacks it and PowerShell is not reached" "rc=$rc out='$out'"
+  fi
+  wtarcase partial
+  if [ "$rc" = 0 ] && [ -f "$node_out" ] && [ "$("$node_out" -p x 2>/dev/null)" = 97 ] \
+     && has "$out" 'take up to a minute' && [ ! -e "$(dirname "$node_out")/half-written" ]; then
+    ok 'an unpack cut short is not taken for a Node: what it left is removed and PowerShell does it'
+  else
+    bad 'an unpack cut short is not taken for a Node: what it left is removed and PowerShell does it' "rc=$rc out='$out'"
+  fi
 else
   broke 'the PowerShell path case runs' 'no way to build a zip here, or nothing on this machine that can unpack one'
 fi
+
+# Where system_tar looks. Three answers, because one that always failed would leave every case above
+# passing on its stubs and the real tar.exe never used.
+SR="$WORK/sysroot"; mkdir -p "$SR/System32" "$WORK/sysroot-empty"; shim "$SR/System32/tar.exe" 0
+f="$(case_file system-tar "cygpath() { printf '%s\n' \"\$2\"; }
+SYSTEMROOT='$SR' WINDIR='' system_tar || echo none
+SYSTEMROOT='$WORK/sysroot-empty' WINDIR='' system_tar || echo none
+unset SYSTEMROOT WINDIR; system_tar || echo none")"
+got="$(bash "$f" 2>&1 | tr '\n' ' ')"
+check "Windows' tar.exe is found under SYSTEMROOT, and nothing is claimed where it is absent" \
+  "$([ "$got" = "$SR/System32/tar.exe none none " ] && echo 1 || echo 0)" "got '$got'"
+
+# The real one, on the only platform that has it. unzip and powershell are functions that fail, so an
+# unpacked Node can only have come from tar.exe.
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*)
+    if [ "$zipped" = 1 ]; then
+      f="$(case_file real-wtar "resolve() { return 1; }
+unzip() { return 1; }
+powershell() { return 1; }
+plat_arch() { printf 'win x64\n'; }
+remote_size() { printf 'unknown\n'; }
+get() {
+  case \"\$1\" in
+    *index.tab)      cat '$TAB' ;;
+    *SHASUMS256.txt) cp '$ZFIX/SHASUMS256.txt' \"\$2\" ;;
+    *)               cp '$ZFIX/$ZART' \"\$2\" ;;
+  esac
+}
+main --install --yes")"
+      out="$(CREW_STUDIO_RUNTIME="$WORK/rt-realwtar" bash "$f" 2>&1)"; rc=$?
+      node_out="$(printf '%s\n' "$out" | tail -1)"
+      if [ "$rc" = 0 ] && [ -f "$node_out" ] && [ "$("$node_out" -p x 2>/dev/null)" = 97 ]; then
+        ok "the tar.exe this Windows ships unpacks the zip with unzip and PowerShell out of reach"
+      else
+        bad "the tar.exe this Windows ships unpacks the zip with unzip and PowerShell out of reach" "rc=$rc out='$out'"
+      fi
+    else
+      broke 'the real tar.exe case runs' 'no way to build a zip here'
+    fi ;;
+  *) printf 'n/a  the tar.exe Windows ships is measured on Windows only\n' ;;
+esac
 
 # ------------------------------------------------------------ MAX_PATH --------
 
@@ -482,11 +571,11 @@ get() {
 }
 main --install --yes")"
 rm -f "$WORK/downloaded.withunzip"
-out="$(CREW_STUDIO_RUNTIME="$LONGDIR" bash "$f" 2>&1)"
-if ! command -v unzip >/dev/null 2>&1; then
-  broke 'the length check stays out of the way when unzip is present' \
-    'there is no unzip on this machine, so the condition this case is named after cannot be set up'
-elif [ -f "$WORK/downloaded.withunzip" ]; then
+# Planted, so the case does not depend on what this machine's Git shipped. It only has to resolve:
+# the download is refused above, so nothing is ever unpacked.
+mkdir -p "$WORK/unzipbin"; shim "$WORK/unzipbin/unzip" 0
+out="$(PATH="$WORK/unzipbin:$PATH" CREW_STUDIO_RUNTIME="$LONGDIR" bash "$f" 2>&1)"
+if [ -f "$WORK/downloaded.withunzip" ]; then
   ok 'the length check stays out of the way when unzip is present'
 else
   bad 'the length check stays out of the way when unzip is present' "$out"
