@@ -15473,6 +15473,35 @@ if [ -n "$SGR" ] && [ -f "$SGR/.gitattributes" ] && [ -d "$SGR/packaging" ] && [
       else fail "ci.yml's docs-only wiring changed: the script call, or the gate on verify-cross-smoke / verify-cross-e2e ($_gated gated)"; fi
     fi
 
+    # ---- the nightly run: on the nights next changed, and once a week ------------------------------------------
+    # A skipped night is not a red one, so a wrong `no` hides exactly what the nightly run exists to find. The verdict
+    # is asked on both sides of the window, and everything unreadable must read yes.
+    _nd="$SGR/packaging/nightly-due.sh"; _ny="$SGR/.github/workflows/nightly.yml"
+    if [ ! -f "$_nd" ] || [ ! -f "$_ny" ]; then fail "packaging/nightly-due.sh or nightly.yml is missing — nothing tests next on a schedule"
+    else
+      _now=1800000000; _day='17 2 * * 0,2-6'; _ndb=""
+      nd(){ # want · label · cron · tip · now
+        _nda="$(bash "$_nd" "$3" "$4" "$5" 2>/dev/null)"; [ "$_nda" = "$1" ] || _ndb="$_ndb [$2: ${_nda:-nothing}, want $1]"; }
+      nd yes "changed an hour ago"  "$_day" $((_now - 3600))      "$_now"
+      nd yes "36 hours old"         "$_day" $((_now - 129600))    "$_now"
+      nd no  "a second past 36 h"   "$_day" $((_now - 129601))    "$_now"
+      nd no  "a month old"          "$_day" $((_now - 2592000))   "$_now"
+      nd yes "weekly, a month old"  '17 2 * * 1' $((_now - 2592000)) "$_now"
+      nd yes "a tip in the future"  "$_day" $((_now + 3600))      "$_now"
+      nd yes "no tip"               "$_day" ""                    "$_now"
+      nd yes "a tip not a number"   "$_day" "fatal: bad object"   "$_now"
+      nd yes "no clock"             "$_day" $((_now - 2592000))   ""
+      [ -z "$_ndb" ] && pass "nightly-due.sh: next changed within 36 hours, the weekly cron, or anything unreadable reads yes; an older tip reads no (9 cases, both sides of the window)" \
+                     || fail "nightly-due.sh gave the wrong verdict:$_ndb"
+      # The crons cover each day once and the weekly one is the day the script knows; the matrix hangs on the answer.
+      _nyc="$(grep -E '^    - cron:' "$_ny" | tr -d '\r' | tr '\n' '|')"
+      if [ "$_nyc" = "    - cron: '17 2 * * 1'|    - cron: '17 2 * * 0,2-6'|" ] \
+         && grep -qE '^    uses: \./\.github/workflows/ci\.yml' "$_ny" && grep -qE "^    if: needs\.due\.outputs\.due != 'no'" "$_ny" \
+         && grep -qE '^  workflow_call:' "$SGR/.github/workflows/ci.yml" && ! grep -qE '^  schedule:' "$SGR/.github/workflows/ci.yml"; then
+        pass "nightly.yml runs ci.yml unless the answer is no, on seven days with Monday as the weekly run, and ci.yml has no schedule of its own"
+      else fail "nightly.yml's wiring changed: its two crons ($_nyc), the call to ci.yml, its if:, or ci.yml's workflow_call / schedule"; fi
+    fi
+
     # ---- no signature line in a pull request -------------------------------------------------------------------
     # Nothing here is signed by a tool: not a commit, not a PR description, not a comment. A harness can add a
     # "Generated with" footer on its own, and one reached a description. ci.yml reads the PR title and body from
